@@ -1,8 +1,76 @@
-<html>
-    <head>
-        <style>* { margin-bottom: 8px; }</style>
-    </head>
-    <body>
-        <script src="index.js"></script>
-    </body>
-</html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nreal Light · Hardware diagnostics</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#e7edf5;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:28px 22px 50px}header{padding:24px 0 20px;border-bottom:1px solid #303b49}
+h1{font-size:clamp(27px,4vw,42px);line-height:1.15;margin:8px 0}h2{font-size:20px;margin:0 0 12px}
+.eyebrow{color:#72ddcb;font-size:12px;letter-spacing:.15em;text-transform:uppercase;font-weight:700}
+p{margin:8px 0;color:#aebdce}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin-top:16px}
+section{background:#19212c;border:1px solid #303b49;border-radius:14px;padding:18px;min-width:0}
+button,select{font:inherit;border:1px solid #47586b;border-radius:8px;background:#253243;color:#e7edf5;padding:8px 12px;margin:3px 3px 3px 0}
+button{cursor:pointer}button.primary{background:#72ddcb;color:#102521;border-color:#72ddcb;font-weight:700}
+button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,select:focus-visible{outline:2px solid #72ddcb}
+.status{display:inline-block;padding:3px 9px;border-radius:20px;background:#293545;color:#b9c9db;font-size:12px}
+.ok{background:#17483c;color:#91f0c6}.bad{background:#532e35;color:#ffb5bc}.wait{background:#3a3426;color:#f6d58a}
+dl{display:grid;grid-template-columns:minmax(100px,1fr) 1.5fr;gap:8px;margin:12px 0}dt{color:#aebdce}dd{margin:0;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+pre{background:#0d1219;padding:12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font-size:12px;color:#c4dfd5}
+.bars{display:grid;grid-template-columns:25px 1fr 65px;align-items:center;gap:7px;margin:5px 0}
+meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100%;max-height:240px;background:#0d1219;border-radius:8px}
+#pattern{position:fixed;inset:0;z-index:10;display:none;align-items:center;justify-content:center;background:#000;color:white}
+#pattern button{position:absolute;bottom:20px;right:20px;background:#222;color:white}
+</style>
+</head>
+<body><main>
+<header><div class="eyebrow">Nreal Light · hardware lab</div><h1>Glasses diagnostics</h1>
+<p>Connect the MCU and OV580 HID interfaces separately. No firmware flashing or bootloader commands are included.</p></header>
+<div id="support" role="status"></div>
+<div class="grid">
+<section><div class="row"><h2>MCU control</h2><span id="mcuStatus" class="status">Disconnected</span></div>
+<p>Choose the Nreal Light MCU HID interface. A serial-only MCU cannot be queried through WebHID.</p>
+<button id="connectMcu" class="primary">Connect MCU</button><button id="closeMcu" disabled>Disconnect</button>
+<button id="queries" disabled>Run read checks</button>
+<dl><dt>Firmware</dt><dd id="fw">—</dd><dt>Serial number</dt><dd id="sn">—</dd>
+<dt>Display mode</dt><dd id="mode">—</dd><dt>Brightness</dt><dd id="bright">—</dd></dl>
+<button id="displayTest" disabled>Test display mode</button>
+<button id="brightnessTest" disabled>Test brightness</button>
+<p class="small">Mode test briefly switches to 2D and restores the original mode when a valid mode was read.</p></section>
+<section><div class="row"><h2>Buttons &amp; proximity</h2><span id="eventStatus" class="status">Waiting</span></div>
+<p>Press the temple buttons and cover or uncover the proximity sensor while connected.</p>
+<dl><dt>Last button</dt><dd id="key">—</dd><dt>Proximity</dt><dd id="prox">—</dd>
+<dt>Ambient light</dt><dd id="ambient">—</dd><dt>VSync events</dt><dd id="vsync">—</dd></dl>
+<button id="session" disabled>Start sensor events</button>
+<p class="small">Enables ambient light and VSync reports and sends the SDK heartbeat until stopped.</p></section>
+<section><div class="row"><h2>Motion · OV580</h2><span id="imuStatus" class="status">Disconnected</span></div>
+<button id="connectImu" class="primary">Connect OV580</button><button id="closeImu" disabled>Disconnect</button>
+<button id="stream" disabled>Start IMU</button>
+<button id="calibration" disabled>Check calibration</button>
+<dl><dt>Calibration</dt><dd id="calStatus">—</dd></dl>
+<p class="small">Rotate the glasses. Values are scaled from the packet without applying calibration offsets.</p>
+<div id="bars"></div><dl><dt>Samples / second</dt><dd id="rate">—</dd><dt>Packets</dt><dd id="samples">0</dd></dl></section>
+<section><div class="row"><h2>Display check</h2><span id="visualStatus" class="status">Manual</span></div>
+<p>Move this browser window onto the glasses display. Show a color pattern and inspect both eyes.</p>
+<select id="color"><option value="#ffffff">White</option><option value="#ff0000">Red</option><option value="#00ff00">Green</option><option value="#0000ff">Blue</option><option value="#000000">Black</option><option value="grid">Grid</option></select>
+<button id="showPattern">Show pattern</button><button id="visualPass">Both eyes OK</button>
+<p class="small">Uses the browser display. HID cannot verify the physical pixels.</p></section>
+<section><div class="row"><h2>Camera check</h2><span id="cameraStatus" class="status">Optional</span></div>
+<p>Preview a camera through browser media access. Select the Nreal camera after granting permission.</p>
+<button id="cameraStart">Enable camera preview</button><button id="cameraStop" disabled>Stop</button>
+<select id="cameraSelect" hidden></select><video id="preview" autoplay muted playsinline hidden></video>
+<p class="small">Video uses UVC and requires camera permission. Stereo and RGB streams may appear separately.</p></section>
+<section><div class="row"><h2>Audio check</h2><span id="audioStatus" class="status">Manual</span></div>
+<p>Set a comfortable volume and select the glasses as your system audio output.</p>
+<button id="audioLeft">Left tone</button><button id="audioRight">Right tone</button>
+<p class="small">Audio uses the browser output and DisplayPort. Verify which speaker plays.</p></section>
+</div>
+<section style="margin-top:16px"><div class="row"><h2>Activity log</h2><div><button id="copy">Copy</button><button id="clear">Clear</button></div></div>
+<pre id="log" aria-live="polite"></pre></section>
+<p class="small">Protocol references <a href="https://docs.rs/ar-drivers/latest/src/ar_drivers/nreal_light.rs.html">ar-drivers</a> · <a href="https://voidcomputing.hu/blog/good-bad-ugly/#the-ugly-nreal-light">Void Computing</a>. Results depend on the exposed HID interfaces.</p>
+</main>
+<div id="pattern"><button id="hidePattern">Exit pattern</button></div>
+<script src="app.js"></script>
+</body></html>
