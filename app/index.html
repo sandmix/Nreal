@@ -40,7 +40,8 @@ meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100
 <p>Windows exposes your STM32 MCU as 0483:5740 (COM13). Connect through serial, then read its version. HID-only checks require a compatible MCU HID interface. Cypress 04B4:3120 is a separate control interface.</p>
 <div class="row"><span id="serialStatus" class="status">Disconnected</span></div>
 <button id="connectMcu" class="primary">Connect MCU (serial)</button><button id="serialRead" disabled>Read serial version</button><button id="serialClose" disabled>Close serial</button>
-<details><summary>Alternative MCU HID connection</summary><button id="connectMcuHid">Connect MCU HID</button><button id="closeMcu" disabled>Disconnect HID</button></details>
+<button id="connectMcuHid">Connect MCU HID (includes 04B4:3120)</button><button id="closeMcu" disabled>Disconnect HID</button>
+<p class="small">Cypress can be opened for inspection. MCU commands are disabled for this interface until its protocol is verified.</p>
 <button id="queries" disabled>Run read checks</button>
 <dl><dt>Firmware</dt><dd id="fw">—</dd><dt>Serial number</dt><dd id="sn">—</dd>
 <dt>Display mode</dt><dd id="mode">—</dd><dt>Brightness</dt><dd id="bright">—</dd></dl>
