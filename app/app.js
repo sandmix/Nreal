@@ -36,7 +36,18 @@ const LightProtocol = (() => {
       accel: [88, 92, 96].map(i => v.getInt32(i, true) * am / ad * 9.81)
     };
   }
-  return { crc32, packet, parse, imu };
+  function withReportId(id, payload) {
+    const bytes = new Uint8Array(payload.length + 1);
+    bytes[0] = id; bytes.set(payload, 1);
+    return bytes;
+  }
+  function ovOutput(size, command, value) {
+    if (size < 2) throw new Error('OV580 output report is too short');
+    const bytes = new Uint8Array(size);
+    bytes.set([command, value]);
+    return bytes;
+  }
+  return { crc32, packet, parse, imu, withReportId, ovOutput };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LightProtocol;
 
@@ -47,6 +58,17 @@ if (typeof document !== 'undefined') {
   let lastRate = performance.now(), lastPaint = 0, cameraStream = null, audio = null;
   let writeQueue = Promise.resolve(), vsyncCount = 0;
   let serialPort = null, serialReader = null, serialReadTask = null;
+  const profiles = {
+    ov: { vendorId:0x05a9, productId:0x0680, outputId:2, name:'USB Camera-OV580' },
+    cypress: { vendorId:0x04b4, productId:0x3120, name:'Cypress Control Interface' },
+    stm: { vendorId:0x0483, productId:0x5740, name:'STM32 serial MCU' },
+    light: { vendorId:0x0486, productId:0x573c, name:'Nreal Light HID MCU' }
+  };
+  const matchesProfile = (device, profile) =>
+    device.vendorId === profile.vendorId && device.productId === profile.productId;
+  async function chooseHid(filters) {
+    return (await navigator.hid.requestDevice({ filters }))[0];
+  }
   const barNames = ['G X','G Y','G Z','A X','A Y','A Z'];
   for (const name of barNames) {
     const row = document.createElement('div');
@@ -137,12 +159,12 @@ if (typeof document !== 'undefined') {
       ? [{vendorId:0x0486,productId:0x573c},{vendorId:0x0486,productId:0x5740},
          {vendorId:0x0483,productId:0x5740},{vendorId:0x3318,productId:0x573c},{vendorId:0x3318,productId:0x5740}]
       : [{vendorId:0x05a9,productId:0x0680}];
-    const devices = await navigator.hid.requestDevice({ filters });
-    const device = devices[0];
+    const device = await chooseHid(filters);
     if (!device) return;
-    const size = outputSize(device, 0);
+    const reportId = kind === 'ov' ? profiles.ov.outputId : 0;
+    const size = outputSize(device, reportId);
     if (kind === 'mcu' && size < 64) throw new Error('MCU requires a 64-byte output report with ID 0.');
-    if (kind === 'ov' && size < 3) throw new Error('OV580 has no supported output report with ID 0.');
+    if (kind === 'ov' && size < 2) throw new Error('OV580 report ID 2 is unavailable. Check the selected interface.');
     await device.open();
     if (kind === 'mcu') {
       mcu = device; device.addEventListener('inputreport', onMcu);
@@ -177,13 +199,13 @@ if (typeof document !== 'undefined') {
   }
   async function ovCommand(enabled) {
     if (!ov) throw new Error('OV580 disconnected');
-    const size = outputSize(ov, 0);
-    const bytes = new Uint8Array(size);
-    bytes.set([2,0x19,enabled ? 1 : 0]);
-    await ov.sendReport(0, bytes);
+    const size = outputSize(ov, profiles.ov.outputId);
+    const bytes = LightProtocol.ovOutput(size, 0x19, enabled ? 1 : 0);
+    await ov.sendReport(profiles.ov.outputId, bytes);
   }
   function onImu(event) {
-    const bytes = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+    const payload = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+    const bytes = LightProtocol.withReportId(event.reportId, payload);
     if (bytes[0] === 2 && ovPending) {
       const q = ovPending; ovPending = null; clearTimeout(q.timer); q.resolve(bytes.slice()); return;
     }
@@ -229,9 +251,8 @@ if (typeof document !== 'undefined') {
         ovPending = null; reject(new Error('OV580 command timed out'));
       }, 2000);
       ovPending = { resolve, reject, timer };
-      const bytes = new Uint8Array(outputSize(device, 0));
-      bytes.set([2, command, 0]);
-      device.sendReport(0, bytes).catch(e => {
+      const bytes = LightProtocol.ovOutput(outputSize(device, profiles.ov.outputId), command, 0);
+      device.sendReport(profiles.ov.outputId, bytes).catch(e => {
         if (ovPending && ovPending.timer === timer) {
           clearTimeout(timer); ovPending = null; reject(e);
         }
@@ -245,13 +266,14 @@ if (typeof document !== 'undefined') {
     };
   }
   bind('identify', async () => {
-    const devices = await navigator.hid.requestDevice({filters:[
-      {vendorId:0x0486},{vendorId:0x0483},{vendorId:0x05a9},{vendorId:0x3318},{vendorId:0x04b4}
-    ]});
     const hex = n => n.toString(16).padStart(4,'0');
-    $('connectionInfo').textContent = devices.length
-      ? devices.map(d => hex(d.vendorId) + ':' + hex(d.productId) + ' ' + (d.productName || 'HID')).join(' · ')
-      : 'No HID interface selected.';
+    const filters = Object.values(profiles).map(p => ({vendorId:p.vendorId,productId:p.productId}));
+    const selected = await navigator.hid.requestDevice({filters});
+    const devices = selected.length ? selected : await navigator.hid.getDevices();
+    const known = devices.filter(d => Object.values(profiles).some(p => matchesProfile(d,p)));
+    $('connectionInfo').textContent = known.length
+      ? known.map(d => hex(d.vendorId) + ':' + hex(d.productId) + ' ' + (d.productName || 'HID')).join(' · ')
+      : 'No previously authorized matching HID devices. Connect OV580 to grant access.';
     log($('connectionInfo').textContent);
   });
   bind('serialConnect', async () => {
