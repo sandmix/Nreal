@@ -44,6 +44,7 @@ meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100
 <p class="small">3D mode starts the SDK handshake and a 250 ms heartbeat. Keep the page open while using 3D.</p>
 <div><button id="ambientToggle" disabled>Enable ambient</button><button id="vsyncToggle" disabled>Enable V-sync</button><button id="magToggle" disabled>Enable magnetometer</button></div>
 <div><button id="rgbToggle" disabled>Enable RGB camera</button><button id="stereoToggle" disabled>Enable stereo cameras</button></div>
+<p id="controlFeedback" class="small" aria-live="polite">Connect the MCU to send controls.</p>
 <p class="small">Toggles show the last setting requested in this session. Cypress 04B4:3120 is inspection-only.</p></section>
 <section><div class="row"><h2>Buttons &amp; proximity</h2><span id="eventStatus" class="status">Waiting</span></div>
 <p>Press the temple buttons and cover or uncover the proximity sensor while connected.</p>
@@ -68,8 +69,11 @@ meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100
 <p class="small">Uses the browser display. HID cannot verify the physical pixels.</p></section>
 <section><div class="row"><h2>Camera check</h2><span id="cameraStatus" class="status">Optional</span></div>
 <p>Preview the OV580 through browser media access. The tester selects it by name when available and reports stalled or near-black frames.</p>
-<button id="cameraStart">Enable camera preview</button><button id="cameraStop" disabled>Stop</button>
-<select id="cameraSelect" hidden></select><video id="preview" autoplay muted playsinline hidden></video>
+<button id="cameraStart">Enable camera preview</button><button id="cameraStop" disabled>Stop</button><button id="cameraPopout">Open preview window</button>
+<label class="small">Preferred frame rate <select id="cameraFps"><option value="60">60 fps</option><option value="30">30 fps</option></select></label>
+<p id="cameraFormat" class="small">Requested size 640 × 481. Actual settings appear after opening.</p>
+<select id="cameraSelect" hidden></select><video id="preview" autoplay muted playsinline></video>
+<p id="previewHint" class="small">Start the preview to display camera video.</p>
 <p class="small">Video uses UVC and requires camera permission. Stereo and RGB streams may appear separately.</p></section>
 <section><div class="row"><h2>Audio check</h2><span id="audioStatus" class="status">Manual</span></div>
 <p>Set a comfortable volume and select the glasses as your system audio output.</p>
