@@ -605,9 +605,12 @@ if (typeof document !== 'undefined') {
         return;
       }
       cameraStream = await navigator.mediaDevices.getUserMedia({
-        video:{deviceId:{exact:id},width:{ideal:640},height:{ideal:481},frameRate:{ideal:30}},audio:false
+        video:{deviceId:{exact:id},width:{ideal:640},height:{ideal:481},frameRate:{ideal:Number($('cameraFps').value) || 60}},audio:false
       });
       const track = cameraStream.getVideoTracks()[0];
+      const settings = track.getSettings();
+      $('cameraFormat').textContent = 'Actual browser stream · ' + (settings.width || '?') + ' × ' +
+        (settings.height || '?') + ' · ' + (settings.frameRate || '?') + ' fps';
       const select = $('cameraSelect'); select.replaceChildren();
       for (const d of devices) {
         const opt = document.createElement('option'); opt.value = d.deviceId; opt.textContent = d.label || 'Camera';
