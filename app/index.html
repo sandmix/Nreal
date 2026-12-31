@@ -27,33 +27,29 @@ meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100
 </head>
 <body><main>
 <header><div class="eyebrow">Nreal Light · hardware lab</div><h1>Glasses diagnostics</h1>
-<p>Connect the MCU and OV580 HID interfaces separately. No firmware flashing or bootloader commands are included.</p></header>
+<p>Connect the MCU and OV580 interfaces separately. No firmware flashing or bootloader commands are included.</p></header>
 <div id="support" role="status"></div>
-<section style="margin-top:14px"><div class="row"><h2>Connection troubleshooting</h2><span class="status">Browser access</span></div>
-<p>Use desktop Chrome or Edge. The device picker only shows interfaces available to the selected browser API.</p>
-<p class="small">Configured IDs · OV580 05A9:0680 · Cypress 04B4:3120 · STM32 serial 0483:5740</p>
-<button id="identify">Identify USB HID</button><button id="inspectCypress">Inspect Cypress 04B4:3120</button><button id="serialConnect">Connect serial MCU</button>
-<p id="connectionInfo" class="small">HID and serial interfaces are listed separately.</p>
-</section>
 <div class="grid">
 <section><div class="row"><h2>MCU control</h2><span id="mcuStatus" class="status">Disconnected</span></div>
-<p>Windows exposes your STM32 MCU as 0483:5740 (COM13). Connect through serial, then read its version. HID-only checks require a compatible MCU HID interface. Cypress 04B4:3120 is a separate control interface.</p>
-<div class="row"><span id="serialStatus" class="status">Disconnected</span></div>
-<button id="connectMcu" class="primary">Connect MCU (serial)</button><button id="serialRead" disabled>Read serial version</button><button id="serialClose" disabled>Close serial</button>
-<button id="connectMcuHid">Connect MCU HID (includes 04B4:3120)</button><button id="closeMcu" disabled>Disconnect HID</button>
-<p class="small">Cypress can be opened for inspection. MCU commands are disabled for this interface until its protocol is verified.</p>
-<button id="queries" disabled>Run read checks</button>
+<p>Choose the MCU transport. Serial requires Chrome or Edge with Web Serial enabled. HID requires a compatible MCU output report.</p>
+<div><button id="connectMcuSerial" class="primary">Connect serial</button><button id="connectMcuHid">Connect HID</button><button id="closeMcu" disabled>Disconnect</button></div>
+<p id="mcuTransport" class="small">No transport connected.</p>
+<button id="queries" disabled>Refresh values</button>
 <dl><dt>Firmware</dt><dd id="fw">—</dd><dt>Serial number</dt><dd id="sn">—</dd>
 <dt>Display mode</dt><dd id="mode">—</dd><dt>Brightness</dt><dd id="bright">—</dd></dl>
-<button id="displayTest" disabled>Test display mode</button>
-<button id="brightnessTest" disabled>Test brightness</button>
-<p class="small">Mode test briefly switches to 2D and restores the original mode when a valid mode was read.</p></section>
+<div><label for="modeInput">Display mode</label><br><select id="modeInput"><option value="1">2D</option><option value="3">3D</option><option value="4">3D 72 Hz</option></select><button id="setMode" disabled>Set mode</button></div>
+<div><label for="brightInput">Brightness</label><br><select id="brightInput"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select><button id="setBright" disabled>Set brightness</button></div>
+<div style="margin-top:10px"><button id="sdkInit" disabled>SDK works</button><button id="heartbeat" disabled>Start heartbeat</button></div>
+<p class="small">3D mode starts the SDK handshake and a 250 ms heartbeat. Keep the page open while using 3D.</p>
+<div><button id="ambientToggle" disabled>Enable ambient</button><button id="vsyncToggle" disabled>Enable V-sync</button><button id="magToggle" disabled>Enable magnetometer</button></div>
+<div><button id="rgbToggle" disabled>Enable RGB camera</button><button id="stereoToggle" disabled>Enable stereo cameras</button></div>
+<p class="small">Toggles show the last setting requested in this session. Cypress 04B4:3120 is inspection-only.</p></section>
 <section><div class="row"><h2>Buttons &amp; proximity</h2><span id="eventStatus" class="status">Waiting</span></div>
 <p>Press the temple buttons and cover or uncover the proximity sensor while connected.</p>
 <dl><dt>Last button</dt><dd id="key">—</dd><dt>Proximity</dt><dd id="prox">—</dd>
 <dt>Ambient light</dt><dd id="ambient">—</dd><dt>VSync events</dt><dd id="vsync">—</dd></dl>
-<button id="session" disabled>Start sensor events</button>
-<p class="small">Enables ambient light and VSync reports and sends the SDK heartbeat until stopped.</p></section>
+
+<p class="small">Enable ambient light and VSync reporting in MCU Control.</p></section>
 <section><div class="row"><h2>Motion · OV580</h2><span id="imuStatus" class="status">Disconnected</span></div>
 <button id="connectImu" class="primary">Connect OV580</button><button id="closeImu" disabled>Disconnect</button>
 <button id="stream" disabled>Start IMU</button>
