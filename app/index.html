@@ -32,13 +32,13 @@ meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100
 <section style="margin-top:14px"><div class="row"><h2>Connection troubleshooting</h2><span class="status">Browser access</span></div>
 <p>Use desktop Chrome or Edge. The device picker only shows interfaces available to the selected browser API.</p>
 <p class="small">Configured IDs · OV580 05A9:0680 · Cypress 04B4:3120 · STM32 serial 0483:5740</p>
-<button id="identify">Identify USB HID</button><button id="serialConnect">Connect serial MCU</button>
+<button id="identify">Identify USB HID</button><button id="inspectCypress">Inspect Cypress 04B4:3120</button><button id="serialConnect">Connect serial MCU</button>
 <button id="serialRead" disabled>Read serial version</button><button id="serialClose" disabled>Close serial</button>
 <p id="connectionInfo" class="small">HID and serial interfaces are listed separately.</p>
 </section>
 <div class="grid">
 <section><div class="row"><h2>MCU control</h2><span id="mcuStatus" class="status">Disconnected</span></div>
-<p>Choose the Nreal Light MCU HID interface. A serial-only MCU cannot be queried through WebHID.</p>
+<p>Choose the Nreal Light MCU HID interface if available. For 0483:5740, use Connect serial MCU and Read serial version above. Cypress is the DP control interface and is inspected separately.</p>
 <button id="connectMcu" class="primary">Connect MCU</button><button id="closeMcu" disabled>Disconnect</button>
 <button id="queries" disabled>Run read checks</button>
 <dl><dt>Firmware</dt><dd id="fw">—</dd><dt>Serial number</dt><dd id="sn">—</dd>
@@ -62,10 +62,13 @@ meter{width:100%;height:14px}.small{font-size:12px;color:#aebdce}video{width:100
 <section><div class="row"><h2>Display check</h2><span id="visualStatus" class="status">Manual</span></div>
 <p>Move this browser window onto the glasses display. Show a color pattern and inspect both eyes.</p>
 <select id="color"><option value="#ffffff">White</option><option value="#ff0000">Red</option><option value="#00ff00">Green</option><option value="#0000ff">Blue</option><option value="#000000">Black</option><option value="grid">Grid</option></select>
+<button id="listDisplays">List displays</button>
+<select id="displaySelect" hidden></select>
 <button id="showPattern">Show pattern</button><button id="visualPass">Both eyes OK</button>
+<p id="displayInfo" class="small">Use List displays to select the glasses. Windows must detect them as a display.</p>
 <p class="small">Uses the browser display. HID cannot verify the physical pixels.</p></section>
 <section><div class="row"><h2>Camera check</h2><span id="cameraStatus" class="status">Optional</span></div>
-<p>Preview a camera through browser media access. Select the Nreal camera after granting permission.</p>
+<p>Preview the OV580 through browser media access. The tester selects it by name when available and reports stalled or near-black frames.</p>
 <button id="cameraStart">Enable camera preview</button><button id="cameraStop" disabled>Stop</button>
 <select id="cameraSelect" hidden></select><video id="preview" autoplay muted playsinline hidden></video>
 <p class="small">Video uses UVC and requires camera permission. Stereo and RGB streams may appear separately.</p></section>
