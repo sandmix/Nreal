@@ -46,6 +46,7 @@ if (typeof document !== 'undefined') {
   let sessionActive = false, streaming = false, sampleCount = 0, rateCount = 0;
   let lastRate = performance.now(), lastPaint = 0, cameraStream = null, audio = null;
   let writeQueue = Promise.resolve(), vsyncCount = 0;
+  let serialPort = null, serialReader = null, serialReadTask = null;
   const barNames = ['G X','G Y','G Z','A X','A Y','A Z'];
   for (const name of barNames) {
     const row = document.createElement('div');
@@ -73,6 +74,10 @@ if (typeof document !== 'undefined') {
     $('closeImu').disabled = !ov || busy;
     $('stream').disabled = !ov || busy;
     $('calibration').disabled = !ov || busy || streaming;
+    $('identify').disabled = !navigator.hid;
+    $('serialConnect').disabled = !navigator.serial || !!serialPort;
+    $('serialRead').disabled = !serialPort;
+    $('serialClose').disabled = !serialPort;
   }
   function outputSize(device, id) {
     const reports = [];
@@ -239,6 +244,62 @@ if (typeof document !== 'undefined') {
       refresh();
     };
   }
+  bind('identify', async () => {
+    const devices = await navigator.hid.requestDevice({filters:[
+      {vendorId:0x0486},{vendorId:0x0483},{vendorId:0x05a9},{vendorId:0x3318},{vendorId:0x04b4}
+    ]});
+    const hex = n => n.toString(16).padStart(4,'0');
+    $('connectionInfo').textContent = devices.length
+      ? devices.map(d => hex(d.vendorId) + ':' + hex(d.productId) + ' ' + (d.productName || 'HID')).join(' · ')
+      : 'No HID interface selected.';
+    log($('connectionInfo').textContent);
+  });
+  bind('serialConnect', async () => {
+    const port = await navigator.serial.requestPort({filters:[{usbVendorId:0x0483,usbProductId:0x5740}]});
+    await port.open({baudRate:115200,flowControl:'none'});
+    serialPort = port;
+    $('connectionInfo').textContent = 'STM32 serial opened. Use Read serial version to query the MCU.';
+    serialReadTask = (async () => {
+      const reader = port.readable.getReader(); serialReader = reader;
+      let buffer = [];
+      try {
+        while (true) {
+          const {value,done} = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          buffer.push(...value);
+          while (true) {
+            const start = buffer.indexOf(2);
+            if (start < 0) { buffer = []; break; }
+            const end = buffer.indexOf(3, start + 1);
+            if (end < 0) { buffer = buffer.slice(start, start + 4096); break; }
+            const frame = LightProtocol.parse(Uint8Array.from(buffer.slice(start, end + 1)));
+            buffer = buffer.slice(end + 1);
+            if (frame && frame.category === '4' && frame.command === '5') {
+              $('fw').textContent = frame.data;
+              log('Serial firmware response: ' + frame.data);
+            }
+          }
+        }
+      } catch (e) { log('Serial read: ' + e.message); }
+      finally { reader.releaseLock(); serialReader = null; }
+    })();
+    log('Serial MCU opened.');
+  });
+  bind('serialRead', async () => {
+    if (!serialPort || !serialPort.writable) throw new Error('Serial port unavailable');
+    const writer = serialPort.writable.getWriter();
+    try { await writer.write(LightProtocol.packet('3','5')); }
+    finally { writer.releaseLock(); }
+    log('Serial firmware version query sent.');
+  });
+  bind('serialClose', async () => {
+    if (!serialPort) return;
+    if (serialReader) await serialReader.cancel();
+    if (serialReadTask) await serialReadTask;
+    await serialPort.close(); serialPort = null;
+    $('connectionInfo').textContent = 'Serial closed.'; log('Serial port closed.');
+  });
   async function exclusive(fn) {
     if (busy) return;
     busy = true; refresh();
