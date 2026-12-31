@@ -279,6 +279,11 @@ if (typeof document !== 'undefined') {
           while (true) {
             const {value,done} = await reader.read();
             if (done) break;
+            if (value?.length && $('logSerialRaw').checked) {
+              const hex = Array.from(value, b => b.toString(16).padStart(2,'0')).join(' ');
+              const ascii = Array.from(value, b => b >= 32 && b <= 126 ? String.fromCharCode(b) : '.').join('');
+              log('Serial RX [' + hex + '] ' + ascii);
+            }
             for (const byte of value || []) {
               if (byte === 2) frame = [];
               if (byte === 2 || frame.length) frame.push(byte);
