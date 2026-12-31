@@ -158,6 +158,12 @@ if (typeof document !== 'undefined') {
   function handleMcuBytes(bytes) {
     const p = LightProtocol.parse(bytes);
     if (!p) return;
+    const control = reportControls.find(([,cmd]) => cmd === p.command);
+    if (control) {
+      const message = control[2] + ' reply · type ' + p.category + ' · data ' + p.data;
+      $('controlFeedback').textContent = message;
+      log(message);
+    }
     if (pending && p.category === pending.category && p.command === pending.command) {
       const q = pending; pending = null; clearTimeout(q.timer); q.resolve(p.data); return;
     }
@@ -417,6 +423,7 @@ if (typeof document !== 'undefined') {
   for (const [id,cmd,label] of reportControls) {
     bind(id, () => exclusive(async () => {
       const enable = !enabledReports.has(cmd);
+      $('controlFeedback').textContent = label + (enable ? ' enable' : ' disable') + ' requested. Waiting for device reply.';
       await sendMcu('1',cmd,enable ? '1' : '0');
       if (enable) enabledReports.add(cmd); else enabledReports.delete(cmd);
       log(label + (enable ? ' enable' : ' disable') + ' requested.');
@@ -538,11 +545,33 @@ if (typeof document !== 'undefined') {
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') pattern.style.display = 'none'; });
   bind('visualPass', () => { status('visualStatus','Both eyes confirmed','ok'); log('Visual check confirmed manually.'); });
-  let cameraWatch = null;
+  let cameraWatch = null, cameraWindow = null, popoutVideo = null;
+  function syncPreviewWindow() {
+    if (!cameraWindow || cameraWindow.closed || !popoutVideo) return;
+    popoutVideo.srcObject = cameraStream;
+    if (cameraStream) popoutVideo.play().catch(e => log('Preview window: ' + e.message));
+  }
+  bind('cameraPopout', () => {
+    if (cameraWindow && !cameraWindow.closed) { cameraWindow.focus(); return; }
+    cameraWindow = window.open('', 'nrealCameraPreview', 'popup,width=900,height=650');
+    if (!cameraWindow) throw new Error('Preview window blocked. Allow pop-ups for this site.');
+    const doc = cameraWindow.document;
+    doc.title = 'Nreal Light · Camera preview';
+    doc.body.replaceChildren();
+    doc.body.style.cssText = 'margin:0;background:#10151c;color:white;font:16px system-ui;';
+    const heading = doc.createElement('p'); heading.textContent = 'Nreal Light camera preview';
+    heading.style.cssText = 'margin:12px;';
+    popoutVideo = doc.createElement('video');
+    popoutVideo.autoplay = true; popoutVideo.muted = true; popoutVideo.playsInline = true;
+    popoutVideo.style.cssText = 'width:100%;max-height:85vh;object-fit:contain;';
+    doc.body.append(heading,popoutVideo);
+    syncPreviewWindow();
+  });
   function stopCamera() {
     clearInterval(cameraWatch); cameraWatch = null;
     if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
-    cameraStream = null; $('preview').srcObject = null; $('preview').hidden = true;
+    cameraStream = null; $('preview').srcObject = null; $('previewHint').hidden = false;
+    syncPreviewWindow();
     $('cameraStop').disabled = true; $('cameraSelect').hidden = true;
   }
   async function openCamera(id) {
@@ -586,6 +615,7 @@ if (typeof document !== 'undefined') {
       }
       select.hidden = false;
       $('preview').srcObject = cameraStream; $('preview').hidden = false;
+      $('previewHint').hidden = true; syncPreviewWindow();
       $('cameraStop').disabled = false;
       await $('preview').play();
       status('cameraStatus','Waiting for frames','wait');
