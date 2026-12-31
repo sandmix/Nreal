@@ -10,7 +10,7 @@ const LightProtocol = (() => {
   }
   function packet(category, command, data = 'x') {
     const enc = new TextEncoder();
-    const prefix = '\x02:' + category + ':' + command + ':' + data + ':0:';
+    const prefix = '\x02:' + category + ':' + command + ':' + data + ':      88:';
     const crc = crc32(enc.encode(prefix)).toString(16).padStart(8, ' ');
     const frame = enc.encode(prefix + crc + ':\x03');
     if (frame.length > 64) throw new Error('Packet too long');
@@ -53,11 +53,13 @@ if (typeof module !== 'undefined' && module.exports) module.exports = LightProto
 
 if (typeof document !== 'undefined') {
   const $ = id => document.getElementById(id);
-  let mcu = null, ov = null, pending = null, ovPending = null, busy = false, sessionTimer = null;
-  let sessionActive = false, streaming = false, sampleCount = 0, rateCount = 0;
+  let mcu = null, ov = null, pending = null, ovPending = null, busy = false;
+  let streaming = false, sampleCount = 0, rateCount = 0;
+  let mcuSerial = null, serialReader = null, serialTask = null, serialClosing = false;
+  let sdkSent = false, heartbeatTimer = null;
+  const enabledReports = new Set();
   let lastRate = performance.now(), lastPaint = 0, cameraStream = null, audio = null;
   let writeQueue = Promise.resolve(), vsyncCount = 0;
-  let serialPort = null, serialReader = null, serialReadTask = null;
   const profiles = {
     ov: { vendorId:0x05a9, productId:0x0680, outputId:2, name:'USB Camera-OV580' },
     cypress: { vendorId:0x04b4, productId:0x3120, name:'Cypress Control Interface' },
@@ -85,21 +87,26 @@ if (typeof document !== 'undefined') {
     $(id).textContent = label;
     $(id).className = 'status ' + style;
   }
+  function mcuConnected() { return !!(mcu?.opened || mcuSerial); }
+  function cypressSelected() { return !!mcu && matchesProfile(mcu, profiles.cypress); }
   function refresh() {
-    $('connectMcu').disabled = !navigator.hid || !!mcu || busy;
-    $('closeMcu').disabled = !mcu || busy;
-    $('queries').disabled = !mcu || busy;
-    $('displayTest').disabled = !mcu || busy || !$('mode').dataset.raw;
-    $('brightnessTest').disabled = !mcu || busy || !/^[0-7]$/.test($('bright').dataset.raw || '');
-    $('session').disabled = !mcu || busy;
+    const connected = mcuConnected(), usable = connected && !cypressSelected();
+    $('connectMcuSerial').disabled = !navigator.serial || connected || busy;
+    $('connectMcuHid').disabled = !navigator.hid || connected || busy;
+    $('closeMcu').disabled = !connected || busy;
+    $('queries').disabled = !usable || busy;
+    for (const id of ['setMode','setBright','sdkInit','heartbeat','ambientToggle','vsyncToggle','magToggle','rgbToggle','stereoToggle']) {
+      $(id).disabled = !usable || busy;
+    }
+    $('heartbeat').textContent = heartbeatTimer ? 'Stop heartbeat' : 'Start heartbeat';
+    for (const [id, key, label] of reportControls) {
+      $(id).textContent = (enabledReports.has(key) ? 'Disable ' : 'Enable ') + label;
+      $(id).setAttribute('aria-pressed', String(enabledReports.has(key)));
+    }
     $('connectImu').disabled = !navigator.hid || !!ov;
     $('closeImu').disabled = !ov || busy;
     $('stream').disabled = !ov || busy;
     $('calibration').disabled = !ov || busy || streaming;
-    $('identify').disabled = !navigator.hid;
-    $('serialConnect').disabled = !navigator.serial || !!serialPort;
-    $('serialRead').disabled = !serialPort;
-    $('serialClose').disabled = !serialPort;
   }
   function outputSize(device, id) {
     const reports = [];
@@ -111,11 +118,22 @@ if (typeof document !== 'undefined') {
     const sizes = reports.map(r => Math.ceil(r.items.reduce((n, i) => n + i.reportSize * i.reportCount, 0) / 8));
     return sizes.length ? Math.max(...sizes) : 0;
   }
+  const reportControls = [
+    ['ambientToggle','L','ambient'], ['vsyncToggle','N','V-sync'],
+    ['magToggle','U','magnetometer'], ['rgbToggle','h','RGB camera'],
+    ['stereoToggle','i','stereo cameras']
+  ];
   async function sendMcu(category, command, data = 'x') {
-    const device = mcu;
-    if (!device || !device.opened) throw new Error('MCU disconnected');
+    if (cypressSelected()) throw new Error('Cypress MCU protocol is unverified');
+    const hid = mcu, serial = mcuSerial;
+    if (!hid?.opened && !serial?.writable) throw new Error('MCU disconnected');
     const packet = LightProtocol.packet(category, command, data);
-    const task = writeQueue.catch(() => {}).then(() => device.sendReport(0, packet));
+    const task = writeQueue.catch(() => {}).then(async () => {
+      if (hid?.opened) return hid.sendReport(0, packet);
+      if (!serial?.writable) throw new Error('Serial MCU disconnected');
+      const writer = serial.writable.getWriter();
+      try { await writer.write(packet); } finally { writer.releaseLock(); }
+    });
     writeQueue = task;
     return task;
   }
@@ -135,6 +153,9 @@ if (typeof document !== 'undefined') {
   }
   function onMcu(event) {
     const bytes = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+    handleMcuBytes(bytes);
+  }
+  function handleMcuBytes(bytes) {
     const p = LightProtocol.parse(bytes);
     if (!p) return;
     if (pending && p.category === pending.category && p.command === pending.command) {
@@ -156,19 +177,21 @@ if (typeof document !== 'undefined') {
   }
   async function openDevice(kind) {
     const filters = kind === 'mcu'
-      ? [{vendorId:0x0486,productId:0x573c},{vendorId:0x0486,productId:0x5740},
+      ? [{vendorId:0x04b4,productId:0x3120},{vendorId:0x0486,productId:0x573c},{vendorId:0x0486,productId:0x5740},
          {vendorId:0x0483,productId:0x5740},{vendorId:0x3318,productId:0x573c},{vendorId:0x3318,productId:0x5740}]
       : [{vendorId:0x05a9,productId:0x0680}];
     const device = await chooseHid(filters);
     if (!device) return;
     const reportId = kind === 'ov' ? profiles.ov.outputId : 0;
     const size = outputSize(device, reportId);
-    if (kind === 'mcu' && size < 64) throw new Error('MCU requires a 64-byte output report with ID 0.');
+    const cypressSelected = kind === 'mcu' && matchesProfile(device, profiles.cypress);
+    if (kind === 'mcu' && !cypressSelected && size < 64) throw new Error('MCU requires a 64-byte output report with ID 0.');
     if (kind === 'ov' && size < 2) throw new Error('OV580 report ID 2 is unavailable. Check the selected interface.');
     await device.open();
     if (kind === 'mcu') {
       mcu = device; device.addEventListener('inputreport', onMcu);
-      status('mcuStatus','Connected','ok');
+      status('mcuStatus', cypressSelected ? 'Cypress HID connected · inspection only' : 'Connected','ok');
+      if (cypressSelected) log('Cypress 04b4:3120 opened. MCU protocol unverified; commands disabled.');
     } else {
       ov = device; device.addEventListener('inputreport', onImu);
       status('imuStatus','Connected','ok');
@@ -176,26 +199,103 @@ if (typeof document !== 'undefined') {
     log('Opened ' + kind + ' ' + (device.productName || 'HID device') + ' (output ' + size + ' bytes).');
     refresh();
   }
-  async function stopSession() {
-    clearInterval(sessionTimer); sessionTimer = null;
-    if (sessionActive && mcu) {
-      sessionActive = false;
-      try { await request('1','L','0'); } catch (e) { log(e.message); }
-      try { await request('1','N','0'); } catch (e) { log(e.message); }
+  function stopHeartbeat() {
+    clearInterval(heartbeatTimer); heartbeatTimer = null;
+  }
+  async function startHeartbeat() {
+    if (heartbeatTimer) return;
+    if (!sdkSent) {
+      await sendMcu('@','3','1'); sdkSent = true;
     }
-    $('session').textContent = 'Start sensor events';
+    await sendMcu('@','K','x');
+    heartbeatTimer = setInterval(() => {
+      sendMcu('@','K','x').catch(e => {
+        stopHeartbeat(); log('Heartbeat stopped: ' + e.message); refresh();
+      });
+    }, 250);
+    log('SDK heartbeat started.');
+  }
+  function resetMcuState(label = 'Disconnected') {
+    stopHeartbeat(); sdkSent = false; enabledReports.clear();
+    if (pending) { clearTimeout(pending.timer); pending.reject(new Error(label)); pending = null; }
+    status('mcuStatus',label,label === 'Unplugged' ? 'bad' : '');
+    status('eventStatus','Waiting');
+    $('mcuTransport').textContent = 'No transport connected.';
+    for (const id of ['fw','sn','mode','bright','key','prox','ambient','vsync']) $(id).textContent = '—';
+    delete $('mode').dataset.raw; delete $('bright').dataset.raw;
   }
   async function closeMcu() {
-    if (!mcu) return;
-    await stopSession();
-    const d = mcu; mcu = null;
-    if (pending) { clearTimeout(pending.timer); pending.reject(new Error('Disconnected')); pending = null; }
-    d.removeEventListener('inputreport', onMcu);
-    if (d.opened) await d.close();
-    status('mcuStatus','Disconnected'); status('eventStatus','Waiting');
-    delete $('mode').dataset.raw; delete $('bright').dataset.raw;
-    for (const id of ['fw','sn','mode','bright','key','prox','ambient','vsync']) $(id).textContent = '—';
-    refresh(); log('MCU closed.');
+    if (!mcuConnected()) return;
+    for (const cmd of enabledReports) {
+      try { await sendMcu('1',cmd,'0'); } catch (e) { log('Disable ' + cmd + ': ' + e.message); }
+    }
+    stopHeartbeat();
+    const hid = mcu, serial = mcuSerial;
+    serialClosing = true;
+    try {
+      await writeQueue.catch(() => {});
+      if (hid) {
+        hid.removeEventListener('inputreport',onMcu);
+        if (hid.opened) await hid.close();
+      }
+      if (serial) {
+        if (serialReader) { try { await serialReader.cancel(); } catch (_) {} }
+        if (serialTask) await serialTask;
+        await serial.close();
+      }
+    } finally {
+      mcu = null; mcuSerial = null; serialReader = null; serialTask = null;
+      serialClosing = false; resetMcuState(); refresh(); log('MCU closed.');
+    }
+  }
+  async function readValues() {
+    for (const [id,cmd] of [['fw','5'],['sn','C'],['mode','3'],['bright','1']]) {
+      try {
+        const value = await request('3',cmd,'x');
+        if (!value) throw new Error('Empty response');
+        $(id).textContent = value;
+        if (id === 'mode' || id === 'bright') $(id).dataset.raw = value[0];
+        if (id === 'mode' && ['1','3','4'].includes(value[0])) $('modeInput').value = value[0];
+        if (id === 'bright' && /^[0-7]$/.test(value[0])) $('brightInput').value = value[0];
+      } catch (e) {
+        $(id).textContent = 'No response';
+        if (id === 'mode' || id === 'bright') delete $(id).dataset.raw;
+        log(id + ': ' + e.message);
+      }
+    }
+  }
+  async function connectSerial() {
+    const port = await navigator.serial.requestPort({filters:[{usbVendorId:0x0483,usbProductId:0x5740}]});
+    await port.open({baudRate:115200,flowControl:'none'});
+    mcuSerial = port;
+    status('mcuStatus','Connected','ok');
+    $('mcuTransport').textContent = 'Web Serial · 115200 baud';
+    serialClosing = false;
+    serialTask = (async () => {
+      let frame = [];
+      try {
+        const reader = port.readable.getReader(); serialReader = reader;
+        try {
+          while (true) {
+            const {value,done} = await reader.read();
+            if (done) break;
+            for (const byte of value || []) {
+              if (byte === 2) frame = [];
+              if (byte === 2 || frame.length) frame.push(byte);
+              if (byte === 3 && frame.length) { handleMcuBytes(Uint8Array.from(frame)); frame = []; }
+              if (frame.length > 4096) frame = [];
+            }
+          }
+        } finally { reader.releaseLock(); serialReader = null; }
+      } catch (e) { if (!serialClosing) log('Serial read: ' + e.message); }
+      finally {
+        if (!serialClosing && mcuSerial === port) {
+          mcuSerial = null; resetMcuState('Unplugged'); refresh();
+          try { await port.close(); } catch (_) {}
+        }
+      }
+    })();
+    log('MCU connected via serial.');
   }
   async function ovCommand(enabled) {
     if (!ov) throw new Error('OV580 disconnected');
@@ -265,137 +365,58 @@ if (typeof document !== 'undefined') {
       refresh();
     };
   }
-  bind('identify', async () => {
-    const hex = n => n.toString(16).padStart(4,'0');
-    const filters = Object.values(profiles).map(p => ({vendorId:p.vendorId,productId:p.productId}));
-    const selected = await navigator.hid.requestDevice({filters});
-    const devices = selected.length ? selected : await navigator.hid.getDevices();
-    const known = devices.filter(d => Object.values(profiles).some(p => matchesProfile(d,p)));
-    $('connectionInfo').textContent = known.length
-      ? known.map(d => hex(d.vendorId) + ':' + hex(d.productId) + ' ' + (d.productName || 'HID')).join(' · ')
-      : 'No previously authorized matching HID devices. Connect OV580 to grant access.';
-    log($('connectionInfo').textContent);
-  });
-  bind('serialConnect', async () => {
-    const port = await navigator.serial.requestPort({filters:[{usbVendorId:0x0483,usbProductId:0x5740}]});
-    await port.open({baudRate:115200,flowControl:'none'});
-    serialPort = port;
-    $('connectionInfo').textContent = 'STM32 serial opened. Use Read serial version to query the MCU.';
-    serialReadTask = (async () => {
-      const reader = port.readable.getReader(); serialReader = reader;
-      let buffer = [];
-      try {
-        while (true) {
-          const {value,done} = await reader.read();
-          if (done) break;
-          if (!value) continue;
-          buffer.push(...value);
-          while (true) {
-            const start = buffer.indexOf(2);
-            if (start < 0) { buffer = []; break; }
-            const end = buffer.indexOf(3, start + 1);
-            if (end < 0) { buffer = buffer.slice(start, start + 4096); break; }
-            const frame = LightProtocol.parse(Uint8Array.from(buffer.slice(start, end + 1)));
-            buffer = buffer.slice(end + 1);
-            if (frame && frame.category === '4' && frame.command === '5') {
-              $('fw').textContent = frame.data;
-              log('Serial firmware response: ' + frame.data);
-            }
-          }
-        }
-      } catch (e) { log('Serial read: ' + e.message); }
-      finally { reader.releaseLock(); serialReader = null; }
-    })();
-    log('Serial MCU opened.');
-  });
-  bind('serialRead', async () => {
-    if (!serialPort || !serialPort.writable) throw new Error('Serial port unavailable');
-    const writer = serialPort.writable.getWriter();
-    try { await writer.write(LightProtocol.packet('3','5')); }
-    finally { writer.releaseLock(); }
-    log('Serial firmware version query sent.');
-  });
-  bind('serialClose', async () => {
-    if (!serialPort) return;
-    if (serialReader) await serialReader.cancel();
-    if (serialReadTask) await serialReadTask;
-    await serialPort.close(); serialPort = null;
-    $('connectionInfo').textContent = 'Serial closed.'; log('Serial port closed.');
-  });
   async function exclusive(fn) {
     if (busy) return;
     busy = true; refresh();
     try { await fn(); } finally { busy = false; refresh(); }
   }
-  bind('connectMcu', () => openDevice('mcu'));
+  bind('connectMcuSerial', () => exclusive(async () => {
+    await connectSerial(); await readValues();
+  }));
+  bind('connectMcuHid', () => exclusive(async () => {
+    await openDevice('mcu');
+    if (mcu && !cypressSelected()) {
+      $('mcuTransport').textContent = 'WebHID · ' + (mcu.productName || 'MCU');
+      await readValues();
+    } else if (cypressSelected()) $('mcuTransport').textContent = 'Cypress HID · inspection only';
+  }));
+  bind('closeMcu', () => exclusive(closeMcu));
   bind('connectImu', () => openDevice('ov'));
-  bind('closeMcu', closeMcu);
   bind('closeImu', closeImu);
-  bind('queries', () => exclusive(async () => {
-    const checks = [
-      ['fw','5'], ['sn','C'], ['mode','3'], ['bright','1']
-    ];
-    for (const [id, cmd] of checks) {
-      try {
-        const value = await request('3',cmd);
-        if (!value) throw new Error('Empty response');
-        $(id).textContent = value;
-        if (id === 'mode') $(id).dataset.raw = value[0];
-        if (id === 'bright') $(id).dataset.raw = value[0];
-        log(id + ' read successfully.');
-      } catch (e) {
-        $(id).textContent = 'No response';
-        if (id === 'mode') delete $(id).dataset.raw;
-        if (id === 'bright') delete $(id).dataset.raw;
-        log(e.message);
-      }
-    }
+  bind('queries', () => exclusive(readValues));
+  bind('setMode', () => exclusive(async () => {
+    const value = $('modeInput').value;
+    if (!['1','3','4'].includes(value)) throw new Error('Invalid display mode');
+    if (value !== '1') await startHeartbeat();
+    const reply = await request('1','3',value);
+    log('Set display mode response: ' + reply);
+    const current = await request('3','3','x');
+    $('mode').textContent = current; $('mode').dataset.raw = current[0];
   }));
-  bind('displayTest', () => exclusive(async () => {
-    const original = $('mode').dataset.raw;
-    if (!['1','2','3','4'].includes(original)) throw new Error('Read a known display mode first.');
-    if (original === '1') { log('Already in 2D mode; no switch needed.'); return; }
-    try {
-      const r = await request('1','3','1');
-      log('2D mode response: ' + r);
-      await new Promise(resolve => setTimeout(resolve, 700));
-    } finally {
-      const r = await request('1','3',original);
-      log('Restore mode response: ' + r);
-      if (r[0] !== original) log('Warning: verify display mode manually.');
-    }
+  bind('setBright', () => exclusive(async () => {
+    const value = $('brightInput').value;
+    if (!/^[0-7]$/.test(value)) throw new Error('Invalid brightness');
+    const reply = await request('1','1',value);
+    log('Set brightness response: ' + reply);
+    const current = await request('3','1','x');
+    $('bright').textContent = current; $('bright').dataset.raw = current[0];
   }));
-  bind('brightnessTest', () => exclusive(async () => {
-    const original = $('bright').dataset.raw;
-    if (!/^[0-7]$/.test(original || '')) throw new Error('Read brightness first.');
-    const next = String(Number(original) > 0 ? Number(original) - 1 : 1);
-    try {
-      const response = await request('1','1',next);
-      log('Brightness test response: ' + response);
-      await new Promise(resolve => setTimeout(resolve, 700));
-    } finally {
-      const response = await request('1','1',original);
-      log('Brightness restore response: ' + response);
-      if (response[0] !== original) log('Warning: check brightness manually.');
-    }
+  bind('sdkInit', () => exclusive(async () => {
+    if (sdkSent) { log('SDK works already sent.'); return; }
+    await sendMcu('@','3','1'); sdkSent = true; log('SDK works sent.');
   }));
-  bind('session', () => exclusive(async () => {
-    if (sessionActive) { await stopSession(); return; }
-    await request('@','3','1');
-    try {
-      await request('1','L','1'); await request('1','N','1');
-      sessionActive = true;
-      sessionTimer = setInterval(() => {
-        sendMcu('@','K').catch(e => log('Heartbeat: ' + e.message));
-      }, 250);
-      $('session').textContent = 'Stop sensor events';
-      log('SDK heartbeat and sensor events enabled.');
-    } catch (e) {
-      try { await request('1','L','0'); } catch (_) {}
-      try { await request('1','N','0'); } catch (_) {}
-      throw e;
-    }
+  bind('heartbeat', () => exclusive(async () => {
+    if (heartbeatTimer) { stopHeartbeat(); log('Heartbeat stopped. 3D display may switch off.'); }
+    else await startHeartbeat();
   }));
+  for (const [id,cmd,label] of reportControls) {
+    bind(id, () => exclusive(async () => {
+      const enable = !enabledReports.has(cmd);
+      await sendMcu('1',cmd,enable ? '1' : '0');
+      if (enable) enabledReports.add(cmd); else enabledReports.delete(cmd);
+      log(label + (enable ? ' enable' : ' disable') + ' requested.');
+    }));
+  }
   bind('stream', async () => {
     if (streaming) {
       await ovCommand(false); streaming = false;
@@ -440,11 +461,7 @@ if (typeof document !== 'undefined') {
   }));
   if (navigator.hid) navigator.hid.addEventListener('disconnect', event => {
     if (event.device === mcu) {
-      clearInterval(sessionTimer); sessionTimer = null; sessionActive = false; mcu = null;
-      if (pending) { clearTimeout(pending.timer); pending.reject(new Error('MCU unplugged')); pending = null; }
-      status('mcuStatus','Unplugged','bad'); $('session').textContent = 'Start sensor events';
-      delete $('mode').dataset.raw;
-      delete $('bright').dataset.raw;
+      mcu = null; resetMcuState('Unplugged');
     }
     if (event.device === ov) {
       ov = null; streaming = false; status('imuStatus','Unplugged','bad'); $('stream').textContent = 'Start IMU';
@@ -452,9 +469,55 @@ if (typeof document !== 'undefined') {
     }
     refresh(); log('HID device disconnected.');
   });
+  let displayDetails = null, patternWindow = null;
+  bind('listDisplays', async () => {
+    if (!window.getScreenDetails) {
+      $('displayInfo').textContent = 'Screen selection unavailable in this browser. Move the browser to the glasses with Win+Shift+Left/Right, then show the pattern.';
+      return;
+    }
+    try {
+      displayDetails = await window.getScreenDetails();
+      const select = $('displaySelect'); select.replaceChildren();
+      displayDetails.screens.forEach((screen, i) => {
+        const option = document.createElement('option'); option.value = String(i);
+        option.textContent = (screen.label || 'Display ' + (i + 1)) + ' · ' + screen.width + '×' + screen.height + (screen.isPrimary ? ' · primary' : '');
+        option.selected = !screen.isPrimary; select.appendChild(option);
+      });
+      select.hidden = false;
+      $('displayInfo').textContent = 'Select the glasses display, then Show pattern. A separate window opens there. Use its fullscreen button.';
+      log('Detected ' + displayDetails.screens.length + ' displays.');
+    } catch (e) {
+      $('displayInfo').textContent = 'Display permission unavailable. Move the browser with Win+Shift+Left/Right.';
+      log('Display selection: ' + e.message);
+    }
+  });
   const pattern = $('pattern');
   bind('showPattern', async () => {
     const color = $('color').value;
+    if (displayDetails && !$('displaySelect').hidden) {
+      const screen = displayDetails.screens[Number($('displaySelect').value)];
+      if (screen) {
+        const features = 'popup=yes,left=' + screen.availLeft + ',top=' + screen.availTop +
+          ',width=' + screen.availWidth + ',height=' + screen.availHeight;
+        if (patternWindow && !patternWindow.closed) patternWindow.close();
+        patternWindow = window.open('', 'nreal-display-pattern', features);
+        if (!patternWindow) throw new Error('Popup blocked. Allow popups for this page.');
+        const doc = patternWindow.document;
+        doc.title = 'Nreal display pattern';
+        doc.body.replaceChildren();
+        doc.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:' +
+          (color === 'grid' ? 'repeating-conic-gradient(#fff 0% 25%, #111 0% 50%) 0 0 / 80px 80px' : color);
+        const full = doc.createElement('button'); full.textContent = 'Fullscreen';
+        full.style.cssText = 'position:fixed;bottom:16px;right:100px;padding:10px';
+        full.onclick = () => doc.documentElement.requestFullscreen().catch(e => log('Fullscreen: ' + e.message));
+        const close = doc.createElement('button'); close.textContent = 'Close';
+        close.style.cssText = 'position:fixed;bottom:16px;right:16px;padding:10px';
+        close.onclick = () => patternWindow.close();
+        doc.body.append(full, close); patternWindow.focus();
+        log('Pattern opened on selected display: ' + (screen.label || screen.width + '×' + screen.height));
+        return;
+      }
+    }
     pattern.style.background = color === 'grid'
       ? 'repeating-conic-gradient(#fff 0% 25%, #111 0% 50%) 0 0 / 80px 80px' : color;
     pattern.style.display = 'flex';
@@ -470,24 +533,86 @@ if (typeof document !== 'undefined') {
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') pattern.style.display = 'none'; });
   bind('visualPass', () => { status('visualStatus','Both eyes confirmed','ok'); log('Visual check confirmed manually.'); });
+  let cameraWatch = null;
   function stopCamera() {
+    clearInterval(cameraWatch); cameraWatch = null;
     if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
     cameraStream = null; $('preview').srcObject = null; $('preview').hidden = true;
     $('cameraStop').disabled = true; $('cameraSelect').hidden = true;
   }
   async function openCamera(id) {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera API unavailable. Open on localhost or HTTPS.');
     stopCamera();
-    cameraStream = await navigator.mediaDevices.getUserMedia({video: id ? {deviceId:{exact:id}} : true, audio:false});
-    $('preview').srcObject = cameraStream; $('preview').hidden = false;
-    $('cameraStop').disabled = false;
-    const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-    const select = $('cameraSelect'); select.replaceChildren();
-    const current = cameraStream.getVideoTracks()[0].getSettings().deviceId;
-    for (const d of devices) {
-      const opt = document.createElement('option'); opt.value = d.deviceId; opt.textContent = d.label || 'Camera';
-      opt.selected = d.deviceId === current; select.appendChild(opt);
+    status('cameraStatus','Opening','wait');
+    try {
+      let devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+      const ovLabel = d => /ov.?580|nreal|xreal/i.test(d.label);
+      if (!id) id = devices.find(ovLabel)?.deviceId;
+      // Permission can be required before camera labels are exposed.
+      if (!id && !devices.some(d => d.label)) {
+        const permissionStream = await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+        permissionStream.getTracks().forEach(t => t.stop());
+        devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+        id = devices.find(ovLabel)?.deviceId;
+      }
+      if (!id) {
+        const select = $('cameraSelect'); select.replaceChildren();
+        for (const d of devices) {
+          const opt = document.createElement('option'); opt.value = d.deviceId; opt.textContent = d.label || 'Camera';
+          select.appendChild(opt);
+        }
+        select.hidden = false;
+        status('cameraStatus','Select camera','wait');
+        $('cameraStart').textContent = 'Open selected camera';
+        $('cameraStart').onclick = async () => {
+          try { await openCamera(select.value); } catch (e) { log('Camera: ' + e.message); }
+        };
+        log('OV580 label not found. Select a camera from the list.');
+        return;
+      }
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        video:{deviceId:{exact:id},width:{ideal:640},height:{ideal:481},frameRate:{ideal:30}},audio:false
+      });
+      const track = cameraStream.getVideoTracks()[0];
+      const select = $('cameraSelect'); select.replaceChildren();
+      for (const d of devices) {
+        const opt = document.createElement('option'); opt.value = d.deviceId; opt.textContent = d.label || 'Camera';
+        opt.selected = d.deviceId === id; select.appendChild(opt);
+      }
+      select.hidden = false;
+      $('preview').srcObject = cameraStream; $('preview').hidden = false;
+      $('cameraStop').disabled = false;
+      await $('preview').play();
+      status('cameraStatus','Waiting for frames','wait');
+      log('Camera opened: ' + track.label + ' ' + JSON.stringify(track.getSettings()));
+      track.onmute = () => { status('cameraStatus','Track muted','bad'); log('Camera track muted.'); };
+      track.onunmute = () => { status('cameraStatus','Receiving','ok'); };
+      const stream = cameraStream;
+      const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 24;
+      const ctx = canvas.getContext('2d', {willReadFrequently:true});
+      let previous = -1, unchanged = 0;
+      cameraWatch = setInterval(() => {
+        if (cameraStream !== stream) return;
+        const video = $('preview');
+        if (!video.videoWidth || video.readyState < 2) {
+          status('cameraStatus','No decoded frames','bad'); return;
+        }
+        if (video.currentTime === previous) unchanged++; else unchanged = 0;
+        previous = video.currentTime;
+        if (unchanged >= 3) { status('cameraStatus','Frames stalled','bad'); return; }
+        try {
+          ctx.drawImage(video,0,0,32,24);
+          const data = ctx.getImageData(0,0,32,24).data;
+          let sum = 0;
+          for (let i=0; i<data.length; i+=4) sum += (data[i]+data[i+1]+data[i+2])/3;
+          status('cameraStatus',sum/(data.length/4) < 3 ? 'Frames are near black' : 'Preview active',
+            sum/(data.length/4) < 3 ? 'wait' : 'ok');
+        } catch (e) { log('Frame check: ' + e.message); }
+      }, 1000);
+    } catch (e) {
+      stopCamera(); status('cameraStatus',e.name || 'Camera error','bad');
+      log('Camera: ' + e.message); throw e;
     }
-    select.hidden = false; status('cameraStatus','Preview active','ok');
   }
   bind('cameraStart', () => openCamera());
   $('cameraSelect').onchange = () => openCamera($('cameraSelect').value).catch(e => log(e.message));
@@ -507,11 +632,11 @@ if (typeof document !== 'undefined') {
   bind('copy', async () => { await navigator.clipboard.writeText($('log').textContent); log('Log copied.'); });
   bind('clear', () => { $('log').textContent = ''; });
   window.addEventListener('pagehide', () => {
-    clearInterval(sessionTimer); stopCamera();
+    stopHeartbeat(); stopCamera();
+    if (patternWindow && !patternWindow.closed) patternWindow.close();
     if (streaming && ov) ovCommand(false).catch(() => {});
   });
-  $('support').textContent = navigator.hid
-    ? 'WebHID available. Connect each interface to begin.'
-    : 'WebHID unavailable. Use desktop Chrome or Edge on localhost or a secure page.';
+  $('support').textContent = 'Web Serial: ' + (navigator.serial ? 'available' : 'unavailable') +
+    ' · WebHID: ' + (navigator.hid ? 'available' : 'unavailable') + '. Use Chrome or Edge on localhost or HTTPS.';
   refresh();
 }
